@@ -212,7 +212,7 @@ async function sset(k,v){
 }
 
 /* ---------- state ---------- */
-let entries=[], settings=null, period='h', chartLens='compare', chartRange='all';
+let entries=[], settings=null, period='h', chartLens='compare', chartRange='all', rangeStart=null, rangeEnd=null;
 
 /* ---------- seed ---------- */
 function seed(){
@@ -240,7 +240,7 @@ function defaultSettings(){
       {key:'hisse',label:'Hisse'},{key:'midas',label:'Midas'},{key:'tatil',label:'Tatil Fonu'},
       {key:'diger',label:'Diğer'},
     ],
-    startDate:'2025-07-19', startValue:1580389, target:null
+    startDate:'2025-07-19', startValue:1580389, target:null, targetDate:null
   };
 }
 
@@ -265,6 +265,7 @@ function metric(e,lens){
   return t;
 }
 function sorted(){ return [...entries].sort((a,b)=> dObj(a.date)-dObj(b.date)); }
+function entryNearDaysAgo(s,days){ if(s.length<2) return null; const cur=s[s.length-1]; const target=dObj(cur.date).getTime()-days*86400000; let best=null,bd=Infinity; for(let i=0;i<s.length-1;i++){ const d=Math.abs(dObj(s[i].date).getTime()-target); if(d<bd){bd=d;best=s[i];} } return best; }
 function latest(){ const s=sorted(); return s[s.length-1]; }
 function latestWithValues(){ const s=sorted(); for(let i=s.length-1;i>=0;i--) if(s[i].values) return s[i]; return null; }
 
@@ -325,10 +326,64 @@ function renderPanel(){
 
   const sinceVal=settings.startValue?((t/settings.startValue-1)*100):null;
   const sinceCls=sinceVal==null?'':(sinceVal>=0?'pos':'neg');
-  let targetCard='';
-  if(settings.target){ const diff=(settings.target/t-1)*100;
-    targetCard='<div class="card stat"><div class="v '+(diff>=0?'':'neg')+'">'+fmtPct(diff)+'</div><div class="l">Hedefe kalan ('+fmtTL(settings.target)+')</div></div>';
+
+  // ----- Hedef kartı -----
+  let hedefHtml='';
+  if(settings.target){
+    const tgt=Number(settings.target); const remaining=tgt-t;
+    const prog=Math.max(0,Math.min(100,t/tgt*100)); const reached=t>=tgt;
+    let line2='';
+    if(reached){ line2='Tebrikler, hedefe ulaştın.'; }
+    else if(settings.targetDate){
+      const daysLeft=Math.round((dObj(settings.targetDate).getTime()-dObj(cur.date).getTime())/86400000);
+      if(daysLeft<=0){ line2='Hedef tarihi geçti · kalan '+fmtTL(remaining)+'.'; }
+      else{
+        const weeksLeft=Math.round(daysLeft/7); const reqMonthly=remaining/(daysLeft/30.44);
+        let chip='';
+        const past=entryNearDaysAgo(s,91);
+        if(past){ const dd=(dObj(cur.date).getTime()-dObj(past.date).getTime())/86400000;
+          if(dd>0){ const recent=(t-total(past))/(dd/30.44); const ok=recent>=reqMonthly;
+            chip=' <span class="chip '+(ok?'pos':'neg')+'">'+(ok?'yolundasın':'hız artmalı')+'</span>'; } }
+        line2='Hedefe '+weeksLeft+' hafta var · aylık ~'+fmtTL(reqMonthly)+' biriktirmen gerekiyor'+chip;
+      }
+    }
+    hedefHtml='<div class="card" style="margin-bottom:12px">'+
+      '<div class="eyebrow" style="margin-bottom:12px">Hedef'+(settings.targetDate?(' · '+fmtDate(settings.targetDate)):'')+'</div>'+
+      '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:9px">'+
+        '<span class="num" style="font-size:24px;font-weight:600">'+fmtTL(tgt)+'</span>'+
+        '<span class="chip '+(reached?'pos':'flat')+'">'+(reached?'ulaşıldı':('%'+trNum(prog,0)+' tamam'))+'</span></div>'+
+      '<div style="height:10px;background:var(--surface2);border-radius:6px;overflow:hidden;margin-bottom:10px">'+
+        '<div style="height:100%;width:'+prog.toFixed(1)+'%;background:var(--gold)"></div></div>'+
+      '<div class="num" style="font-size:13px;color:var(--muted)">Mevcut '+fmtTL(t)+' · '+(reached?'hedefin üstündesin':('kalan '+fmtTL(remaining)))+'</div>'+
+      (line2?'<div style="font-size:12.5px;color:var(--muted);margin-top:9px;line-height:1.55">'+line2+'</div>':'')+
+    '</div>';
+  } else {
+    hedefHtml='<div class="card" style="margin-bottom:12px"><div class="eyebrow" style="margin-bottom:8px">Hedef</div>'+
+      '<div style="font-size:13px;color:var(--muted);line-height:1.55">Hedef birikim belirlemek için <b>Ayarlar</b> sekmesinde "Hedef servet" ve "Hedef tarihi" girin; ilerlemeniz burada görünür.</div></div>';
   }
+
+  // ----- İki tarih arası artış kartı -----
+  const dts=s.map(e=>e.date);
+  if(!rangeStart||dts.indexOf(rangeStart)<0) rangeStart=dts[0];
+  if(!rangeEnd||dts.indexOf(rangeEnd)<0) rangeEnd=dts[dts.length-1];
+  const eA=s.find(e=>e.date===rangeStart), eB=s.find(e=>e.date===rangeEnd);
+  const optA=dts.map(d=>'<option value="'+d+'"'+(d===rangeStart?' selected':'')+'>'+fmtDate(d)+'</option>').join('');
+  const optB=dts.map(d=>'<option value="'+d+'"'+(d===rangeEnd?' selected':'')+'>'+fmtDate(d)+'</option>').join('');
+  let rres='';
+  if(eA&&eB){
+    const tlA=metric(eA,'tl'),tlB=metric(eB,'tl');
+    const dTL=tlB-tlA, pTL=tlA?(tlB/tlA-1)*100:null;
+    const pU=metric(eA,'usd')?(metric(eB,'usd')/metric(eA,'usd')-1)*100:null;
+    const pG=metric(eA,'gold')?(metric(eB,'gold')/metric(eA,'gold')-1)*100:null;
+    rres='<div class="num" style="font-size:22px;font-weight:600;margin-top:6px">'+(dTL>=0?'+':'−')+'₺'+trNum(Math.abs(Math.round(dTL)))+' '+chipHtml(pTL)+'</div>'+
+      '<div class="num" style="font-size:12.5px;color:var(--muted);margin-top:7px">$ karşılığı '+(pU==null?'–':fmtPct(pU))+' · altın '+(pG==null?'–':fmtPct(pG))+'</div>';
+  }
+  const rangeHtml='<div class="card" style="margin-bottom:12px">'+
+    '<div class="eyebrow" style="margin-bottom:12px">İki tarih arası artış</div>'+
+    '<div class="row2">'+
+      '<div class="field" style="margin:0"><label>Başlangıç</label><select id="rangeStart">'+optA+'</select></div>'+
+      '<div class="field" style="margin:0"><label>Bitiş</label><select id="rangeEnd">'+optB+'</select></div>'+
+    '</div>'+rres+'</div>';
 
   const lv=latestWithValues();
   let breakdown='';
@@ -360,8 +415,10 @@ function renderPanel(){
   '<div class="grid statrow" style="margin-bottom:12px">'+
     '<div class="card stat"><div class="v '+sinceCls+'">'+(sinceVal==null?'–':fmtPct(sinceVal))+'</div>'+
       '<div class="l">'+(settings.startDate?fmtDate(settings.startDate):'Başlangıç')+' tarihinden beri toplam artış</div></div>'+
-    (targetCard||'<div class="card stat"><div class="v num">'+s.length+'</div><div class="l">Toplam kayıt sayısı</div></div>')+
+    '<div class="card stat"><div class="v num">'+s.length+'</div><div class="l">Toplam kayıt sayısı</div></div>'+
   '</div>'+
+  hedefHtml+
+  rangeHtml+
   breakdown;
 }
 
@@ -542,7 +599,10 @@ function renderSettings(){
       '<div class="field"><label>Başlangıç tarihi</label><input type="date" value="'+(settings.startDate||'')+'" onchange="setS(\'startDate\',this.value)"></div>'+
       '<div class="field"><label>Başlangıç değeri (₺)</label><input class="num" value="'+(settings.startValue||'')+'" oninput="setS(\'startValue\',this.value)"></div>'+
     '</div>'+
-    '<div class="field"><label>Hedef servet (₺) — opsiyonel</label><input class="num" value="'+(settings.target||'')+'" oninput="setS(\'target\',this.value)" placeholder="Boş bırakılabilir"></div>'+
+    '<div class="row2">'+
+      '<div class="field"><label>Hedef servet (₺)</label><input class="num" value="'+(settings.target||'')+'" oninput="setS(\'target\',this.value)" placeholder="örn. 6.000.000"></div>'+
+      '<div class="field"><label>Hedef tarihi</label><input type="date" value="'+(settings.targetDate||'')+'" onchange="setS(\'targetDate\',this.value)"></div>'+
+    '</div>'+
   '</div>'+
   '<div class="card setsec">'+
     '<h3>Veri</h3><p class="d">Verileriniz bu uygulamada saklanır. Düzenli olarak yedek almanız önerilir.</p>'+
@@ -655,7 +715,7 @@ async function editCat(i,value){ settings.categories[i].label=value; await sset(
 async function addCat(){ settings.categories.push({key:'c'+Date.now(),label:'Yeni kalem'}); await sset(KEY_S,settings); render(); }
 async function removeCat(i){ const c=settings.categories[i]; if(!confirm('"'+c.label+'" kategorisi kaldırılsın mı?')) return;
   settings.categories.splice(i,1); entries.forEach(e=>{if(e.values) delete e.values[c.key];}); await sset(KEY_S,settings); await sset(KEY_E,entries); render(); }
-async function setS(f,v){ settings[f]= (f==='startDate')?v:(parseNum(v)||null); await sset(KEY_S,settings); }
+async function setS(f,v){ settings[f]= (f==='startDate'||f==='targetDate')?v:(parseNum(v)||null); await sset(KEY_S,settings); if(currentTab==='panel') render(); }
 
 function exportData(){
   const blob=new Blob([JSON.stringify({entries,settings,exportedAt:new Date().toISOString()},null,2)],{type:'application/json'});
@@ -693,6 +753,8 @@ function wireDynamic(){
   document.querySelectorAll('[data-cl]').forEach(b=>b.onclick=()=>{chartLens=b.dataset.cl;render();});
   const rs=document.getElementById('rangeseg');
   if(rs) rs.querySelectorAll('button').forEach(b=>b.onclick=()=>{chartRange=b.dataset.cr;render();});
+  const rsa=document.getElementById('rangeStart'); if(rsa) rsa.onchange=()=>{rangeStart=rsa.value;render();};
+  const rsb=document.getElementById('rangeEnd'); if(rsb) rsb.onchange=()=>{rangeEnd=rsb.value;render();};
 }
 document.getElementById('tabs').querySelectorAll('button').forEach(b=>{
   b.onclick=()=>{ currentTab=b.dataset.t;
